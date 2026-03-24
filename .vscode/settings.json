@@ -1,0 +1,4 @@
+{
+    "python.defaultInterpreterPath": "/home/jerelfontenot/Projects/neural_sentry_server/.venv/bin/python",
+    "python.terminal.activateEnvInCurrentTerminal": true
+}
