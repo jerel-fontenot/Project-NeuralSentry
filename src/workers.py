@@ -7,9 +7,11 @@ import asyncio
 import json
 import numpy as np
 import onnxruntime as ort
+import psutil
+from src.engine import ModelEngine
 from concurrent.futures import ProcessPoolExecutor
 from transformers import AutoTokenizer
-from src.engine import ModelEngine
+from multiprocessing import Manager
 
 logger = logging.getLogger("NeuralSentry.Worker")
 
@@ -20,18 +22,22 @@ tokenizer = None
 
 class WorkerManager:
     def __init__(self, num_workers=None):
-        self.num_workers = num_workers or (os.cpu_count() - 1)
+        self.num_workers = num_workers or max(1, (os.cpu_count() or 1) - 1)
         self.executor = None
+        self._main_pid = os.getpid()
 
     def start(self):
-        """Initializes the Process Pool using 'spawn'."""
         ctx = multiprocessing.get_context('spawn')
         self.executor = ProcessPoolExecutor(
             max_workers=self.num_workers,
             mp_context=ctx,
             initializer=self._initialize_worker
         )
-        logger.info(f"Process Pool started with {self.num_workers} workers.")
+
+        logger.debug("FORCE START: Submit dummy tasks to force workers to spawn immediately")
+        for _ in range(self.num_workers):
+            self.executor.submit(time.sleep, 0.01)
+        logger.info(f"Started Worker Pool with {self.num_workers} workers.")
 
     @staticmethod
     def _initialize_worker():
@@ -71,8 +77,17 @@ class WorkerManager:
             worker_logger.info(f"Worker {os.getpid()} successfully initialized.")
             
         except Exception as e:
-            worker_logger.error(f"Worker {os.getpid()} failed to initialize: {e}")
+            with open("worker_error.log", "a") as f:
+                f.write(f"Worker {os.getpid()} error: {str(e)}\n")
             raise e
+        
+    def get_worker_pids(self):
+        """Finds all child processes of the main app"""
+        try:
+            parent = psutil.Process(self._main_pid)
+            return [child.pid for child in parent.children(recursive=True)]
+        except:
+            return []
         
     async def schedule_task(self, data_length: int):
         loop = asyncio.get_running_loop()
@@ -126,3 +141,27 @@ class WorkerManager:
         if self.executor:
             self.executor.shutdown(wait=True)
             logger.info("Process Pool shut down.")
+
+class WorkerPool:
+    def __init__(self, num_workers=None):
+        # 1. Check if a specific count was passed (Manual override)
+        # 2. Check an Environment Variable (CI/CD / Systemd override)
+        # 3. Fall back to the OS core count (Dynamic default)
+        env_workers = os.getenv("NEURALSENTRY_WORKERS")
+        
+        if num_workers is not None:
+            self.num_workers = num_workers
+        elif env_workers:
+            self.num_workers = int(env_workers)
+        else:
+            # Oracle 4-core -> 3 workers
+            # Local 8-core -> 7 workers
+            self.num_workers = max(1, (os.cpu_count() or 1) - 1)
+        
+        self.processes = []
+        
+    def start(self):
+        for i in range(self.num_workers):
+            p = multiprocessing.Process(target=self.worker_loop, args=(i,))
+            p.start()
+            self.processes.append(p) # Store the process object

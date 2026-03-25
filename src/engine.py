@@ -23,6 +23,12 @@ class ModelEngine:
             logger.error(f"Failed to create SHM: {e}")
             raise
 
+    def get_buffer_size(self):
+        """Returns the size of the shared memory buffer in bytes."""
+        if self.buffer is not None:
+            return self.size
+        return 0
+
     def attach_to_buffer(self):
         """Allows child workers to attach to the existing buffer safely."""
         try:

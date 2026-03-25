@@ -22,3 +22,14 @@ models/
 
 # Tooling
 .pytest_cache/
+
+# Local environment tools
+.direnv/
+.envrc
+.python-version
+
+# IDE / Editor settings
+.vscode/
+.idea/
+.swn
+.swo

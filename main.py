@@ -2,10 +2,11 @@ import time
 import json
 import logging.config
 import os
-from contextlib import asynccontextmanager
-
+import asyncio
 import anyio
-from fastapi import FastAPI, HTTPException, Body, Request
+import psutil
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, WebSocket, Body, Request
 from fastapi.responses import JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
@@ -13,7 +14,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
 from src.engine import ModelEngine
-from src.workers import WorkerManager
+from src.workers import WorkerManager, WorkerPool
 
 logger = logging.getLogger("NeuralSentry.Worker")
 
@@ -33,7 +34,7 @@ async def lifespan(app: FastAPI):
             
     engine.create_shared_buffer()
     worker_manager.start()
-    app.state.pool_limiter = anyio.CapacityLimiter(3)
+    app.state.pool_limiter = anyio.CapacityLimiter(worker_manager.num_workers)
     app.state.limiter = limiter 
     yield
     worker_manager.stop()
@@ -76,3 +77,45 @@ async def process_ai_request(request: Request, text_input: str = Body(..., embed
 @app.get("/health")
 async def health():
     return {"status": "online"}
+
+# main.py
+@app.websocket("/ws/monitor")
+async def websocket_endpoint(websocket: WebSocket):
+    await websocket.accept()
+    # Cache objects OUTSIDE the loop so cpu_percent() has a baseline
+    monitored_processes = {} 
+
+    try:
+        while True:
+            # 1. Discover PIDs via psutil relationship
+            current_pids = worker_manager.get_worker_pids()
+            
+            for pid in current_pids:
+                if pid not in monitored_processes:
+                    try:
+                        p = psutil.Process(pid)
+                        p.cpu_percent() # Seed the first reading
+                        monitored_processes[pid] = p
+                    except: continue
+
+            # 2. Collect Real Stats
+            worker_stats = []
+            for i, (pid, p) in enumerate(list(monitored_processes.items())):
+                try:
+                    if p.is_running():
+                        worker_stats.append({
+                            "id": i,
+                            "cpu": p.cpu_percent(), # This will now be > 0
+                            "mem": p.memory_info().rss / 1024**2
+                        })
+                except:
+                    del monitored_processes[pid]
+
+            # 3. Send to GUI
+            await websocket.send_json({
+                "workers": worker_stats,
+                "shm_usage": engine.get_buffer_size() / 1024**2 
+            })
+            await asyncio.sleep(1)
+    except Exception as e:
+        logger.error(f"WebSocket Error: {e}")
